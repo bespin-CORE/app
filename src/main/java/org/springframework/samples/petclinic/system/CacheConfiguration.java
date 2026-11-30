@@ -25,8 +25,8 @@ import org.springframework.cache.interceptor.CacheErrorHandler;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Enables Spring Cache with graceful fallback to database lookups when Valkey/Redis
- * cache operations fail.
+ * Enables Spring Cache with graceful fallback to database lookups when Valkey/Redis cache
+ * operations fail.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableCaching
