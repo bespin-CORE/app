@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 임시 서버 | 앱 서버의 `/etc/vetcore/app.env` | `VETCORE_MAIL_BASE_URL` | `https://petclinix.cloud` → `https://새도메인` |
 | 로컬 개발 | 실행 환경 변수 또는 `src/main/resources/application.properties` 54행 | `VETCORE_MAIL_BASE_URL` 환경 변수 또는 `vetcore.mail.base-url` 기본값 | 환경 변수 `https://petclinix.cloud` → `https://새도메인` |
-| EKS·GKE | 별도 GitOps 저장소의 예정 경로 `overlays/aws-dev/configmap.yaml`, `overlays/aws-prod/configmap.yaml`, `overlays/gcp-dr/configmap.yaml` (실제 파일명·구조 미확인) | `VETCORE_MAIL_BASE_URL` | 각 오버레이에 같은 값으로 `https://petclinix.cloud` → `https://새도메인` |
+| EKS·GKE | 별도 GitOps 저장소의 `overlays/aws-prod/kustomization.yaml`, `overlays/gcp-prod/kustomization.yaml` (또는 앱 ConfigMap) | `VETCORE_MAIL_BASE_URL` | 각 오버레이에 같은 값으로 `https://petclinix.cloud` → `https://새도메인` |
 
 임시 서버에서는 `VETCORE_MAIL_DOMAIN`을 비워 두면 기준 URL의 호스트가 자동으로 사용된다. 설정 저장 후 담당자가 `sudo systemctl restart vetcore`를 실행한다. 로컬 개발의 현재 기본값 줄은 아래와 같고 기본값이 로컬 주소이므로 보통 파일을 수정하지 않고 환경 변수로 지정한다.
 
@@ -42,7 +42,7 @@ git grep -n 'petclinix' -- src
 | --- | --- |
 | ① 네트워크 | Route 53 호스팅 영역과 페일오버 레코드, GCP 공지 페이지 로드밸런서의 Google 관리형 인증서 |
 | ② 입구 | 서울 리전 ALB용 ACM 인증서, `us-east-1` CloudFront용 ACM 인증서와 CloudFront 대체 도메인 |
-| ⑤ GitOps | `aws-dev`, `aws-prod`, `gcp-dr` 오버레이의 앱 ConfigMap을 같은 값으로 변경하고 배포 확인 |
+| ⑤ GitOps | `aws-prod`, `gcp-prod` 오버레이의 앱 ConfigMap을 같은 값으로 변경하고 배포 확인 |
 | 임시 서버 담당 | 앱 환경 파일과 Cloudflare 터널의 공개 호스트명 변경 |
 
 관리자 화면에서 이 값을 변경하지 않는다. DNS·인증서·입구 설정이 함께 바뀌어야 하고 파드마다 값이 달라지면 안 되며, 화면을 통한 링크 도메인 변조 위험도 줄이기 위해 배포 설정으로 관리한다. 인증·재설정 링크의 쿼리 문자열은 프록시와 로드밸런서 요청 로그에 기록되지 않도록 담당자가 확인한다.

@@ -1,5 +1,6 @@
 package org.springframework.samples.petclinic.account;
 
+import jakarta.servlet.http.Cookie;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestBuilders.formLogin;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,13 +69,11 @@ class EmailLoginTests {
 
 	@Test
 	void legacyAndStaffCanLogin() throws Exception {
-		mvc.perform(formLogin().user(user.getUsername()).password("password123"))
-			.andExpect(redirectedUrl("/reservations"));
+		mvc.perform(formLogin().user(user.getUsername()).password("password123")).andExpect(redirectedUrl("/"));
 		user.setRole(AppUser.ROLE_STAFF);
 		users.saveAndFlush(user);
 		pending();
-		mvc.perform(formLogin().user(user.getUsername()).password("password123"))
-			.andExpect(redirectedUrl("/reservations"));
+		mvc.perform(formLogin().user(user.getUsername()).password("password123")).andExpect(redirectedUrl("/"));
 	}
 
 	@Test
@@ -83,8 +83,21 @@ class EmailLoginTests {
 		email.setVerifiedEmail(user.getUsername());
 		email.setPendingEmail(null);
 		emails.saveAndFlush(email);
-		mvc.perform(formLogin().user(user.getUsername()).password("password123"))
-			.andExpect(redirectedUrl("/reservations"));
+		mvc.perform(formLogin().user(user.getUsername()).password("password123")).andExpect(redirectedUrl("/"));
+	}
+
+	@Test
+	void protectedPageRedirectsBackAfterLogin() throws Exception {
+		Cookie sessionCookie = mvc.perform(get("/reservations"))
+			.andExpect(redirectedUrl("/login"))
+			.andReturn()
+			.getResponse()
+			.getCookie("SESSION");
+		assertThat(sessionCookie).isNotNull();
+		mvc.perform(post("/login").with(csrf())
+			.cookie(sessionCookie)
+			.param("username", user.getUsername())
+			.param("password", "password123")).andExpect(redirectedUrl("http://localhost/reservations?continue"));
 	}
 
 	@Test

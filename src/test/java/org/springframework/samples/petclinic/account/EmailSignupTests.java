@@ -39,8 +39,7 @@ class EmailSignupTests {
 		email.setVerifiedEmail(user.getUsername());
 		email.setPendingEmail(null);
 		emails.saveAndFlush(email);
-		mvc.perform(formLogin().user("hong@naver.com").password("password123"))
-			.andExpect(redirectedUrl("/reservations"));
+		mvc.perform(formLogin().user("hong@naver.com").password("password123")).andExpect(redirectedUrl("/"));
 	}
 
 	@Test

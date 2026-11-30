@@ -27,13 +27,13 @@ public class SecurityConfig {
 			.authenticated()
 			.requestMatchers("/", "/resources/**", "/webjars/**", "/error", "/oups", "/login", "/signup",
 					"/verify-email", "/verify-email/resend", "/password/**", "/hospitals/**", "/schedules/**",
-					"/api/schedules/**", "/vets", "/vets.html", "/actuator/health/**", "/actuator/info",
+					"/api/schedules/**", "/vets", "/vets.html", "/dr-health", "/actuator/health/**", "/actuator/info",
 					"/actuator/prometheus")
 			.permitAll()
 			.anyRequest()
 			.authenticated())
 			.formLogin(form -> form.loginPage("/login")
-				.defaultSuccessUrl("/reservations")
+				.defaultSuccessUrl("/")
 				.failureHandler((request, response,
 						ex) -> response.sendRedirect(request.getContextPath()
 								+ (ex instanceof DisabledException ? "/login?unverified" : "/login?error")))

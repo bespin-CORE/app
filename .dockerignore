@@ -1,0 +1,13 @@
+.git
+.github
+.gradle
+.mvn
+.devcontainer
+build
+target
+docs
+k8s
+*.md
+*.log
+.env
+.env.*

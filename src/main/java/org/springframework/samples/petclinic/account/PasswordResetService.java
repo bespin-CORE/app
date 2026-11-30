@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Map;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.samples.petclinic.mail.*;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.session.FindByIndexNameSessionRepository;
@@ -30,14 +31,14 @@ public class PasswordResetService {
 
 	private final PasswordEncoder encoder;
 
-	private final FindByIndexNameSessionRepository<? extends Session> sessions;
+	private final ObjectProvider<FindByIndexNameSessionRepository<? extends Session>> sessionsProvider;
 
 	private final Clock clock;
 
 	public PasswordResetService(UserEmailRepository emails, AppUserRepository users, AccountTokenService tokens,
 			AccountTokenRepository tokenRows, MailComposer composer, MailOutboxService outbox,
 			MailProperties properties, PasswordEncoder encoder,
-			FindByIndexNameSessionRepository<? extends Session> sessions, Clock clock) {
+			ObjectProvider<FindByIndexNameSessionRepository<? extends Session>> sessionsProvider, Clock clock) {
 		this.emails = emails;
 		this.users = users;
 		this.tokens = tokens;
@@ -46,7 +47,7 @@ public class PasswordResetService {
 		this.outbox = outbox;
 		this.properties = properties;
 		this.encoder = encoder;
-		this.sessions = sessions;
+		this.sessionsProvider = sessionsProvider;
 		this.clock = clock;
 	}
 
@@ -89,7 +90,10 @@ public class PasswordResetService {
 		user.setPassword(this.encoder.encode(password));
 		this.users.save(user);
 		this.tokenRows.invalidateUnused(user.getId(), TokenPurpose.RESET_PASSWORD, LocalDateTime.now(this.clock));
-		this.sessions.findByPrincipalName(user.getUsername()).keySet().forEach(this.sessions::deleteById);
+		FindByIndexNameSessionRepository<? extends Session> sessions = this.sessionsProvider.getIfAvailable();
+		if (sessions != null) {
+			sessions.findByPrincipalName(user.getUsername()).keySet().forEach(sessions::deleteById);
+		}
 		return true;
 	}
 
