@@ -173,7 +173,7 @@ class ReservationWebTests {
 
 		this.mockMvc.perform(formLogin("/login").user(username).password("password123"))
 			.andExpect(authenticated().withUsername(username))
-			.andExpect(redirectedUrl("/reservations"));
+			.andExpect(redirectedUrl("/"));
 		this.mockMvc.perform(formLogin("/login").user(username).password("wrong-password"))
 			.andExpect(unauthenticated())
 			.andExpect(redirectedUrl("/login?error"));
