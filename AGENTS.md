@@ -61,9 +61,8 @@ AI 도구(Claude Code, Codex, Cursor, Copilot 등)가 읽는 app 레포지토리
 ## A6. 배포 및 승인 거버넌스 규칙
 
 - **CI 파이프라인 (GitHub Actions)**:
-  - AWS OIDC 역할 및 GCP WIF(Workload Identity Federation) 기반 Keyless 인증 적용 (정적 장기 키 전면 배제).
-  - PR 생성 시: 소스코드 빌드 및 단위/통합 테스트 자동 실행 (`./gradlew check`).
-  - main 머지 시: 컨테이너 이미지 빌드 ➔ **Amazon ECR 및 GCP Artifact Registry 동시 푸시 (동일 커밋 SHA 7자리 태그 + Digest 고정)** ➔ CI가 `gitops` 레포지토리 `overlays/aws-prod`·`overlays/gcp-prod` 이미지 태그 갱신 PR을 생성하며, **사람 1명 승인** 후 반영합니다.
+  - **현행 CI (`.github/workflows/gradle-build.yml`)**: `main` 대상 PR 생성 및 `main` push 시 Gradle 빌드와 단위/통합 테스트(`./gradlew build`)를 자동 실행합니다.
+  - **목표 CI/CD (후속 구현 예정)**: AWS OIDC 역할 및 GCP WIF(Workload Identity Federation) 기반 Keyless 인증(정적 장기 키 전면 배제)과 레지스트리 구성이 완료된 후 별도 워크플로로 추가합니다. `main` 머지 시 컨테이너 이미지 빌드 ➔ **Amazon ECR 및 GCP Artifact Registry 동시 푸시 (동일 커밋 SHA 7자리 태그 + Digest 고정)** ➔ CI가 `gitops` 레포지토리 `overlays/aws-prod`·`overlays/gcp-prod` 이미지 태그 갱신 PR을 생성하며, **사람 1명 승인** 후 반영합니다.
 - **CD 파이프라인 및 배포 전략**: 모든 클러스터 배포는 `gitops` 레포지토리와 Argo CD로만 수행하며(`kubectl apply/edit` 직접 수정 금지), 운영 배포는 **WEB `Rolling Update` + WAS `Argo Rollouts` 파드 비율 기반 Canary**를 표준으로 합니다.
 - **PR 승인 기준 (1인 승인)**:
   - CODEOWNERS 파일은 별도로 운영하지 않으며, PR 작성자가 해당 파트 부담당을 리뷰어로 직접 지정합니다.

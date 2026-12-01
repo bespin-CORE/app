@@ -39,23 +39,33 @@ class CacheConfiguration implements CachingConfigurer {
 		return new CacheErrorHandler() {
 			@Override
 			public void handleCacheGetError(RuntimeException exception, Cache cache, Object key) {
-				log.warn("Cache GET failed for cache='{}', key='{}'; falling back to DB", cache.getName(), key,
-						exception);
+				logWarn("GET", cache, key, exception);
 			}
 
 			@Override
 			public void handleCachePutError(RuntimeException exception, Cache cache, Object key, Object value) {
-				log.warn("Cache PUT failed for cache='{}', key='{}'; ignoring", cache.getName(), key, exception);
+				logWarn("PUT", cache, key, exception);
 			}
 
 			@Override
 			public void handleCacheEvictError(RuntimeException exception, Cache cache, Object key) {
-				log.warn("Cache EVICT failed for cache='{}', key='{}'; ignoring", cache.getName(), key, exception);
+				logWarn("EVICT", cache, key, exception);
 			}
 
 			@Override
 			public void handleCacheClearError(RuntimeException exception, Cache cache) {
-				log.warn("Cache CLEAR failed for cache='{}'; ignoring", cache.getName(), exception);
+				String cacheName = (cache != null) ? cache.getName() : "unknown";
+				log.warn("Cache CLEAR failed for cache='{}'; ignoring (cause={}: {})", cacheName,
+						exception.getClass().getSimpleName(), exception.getMessage());
+				log.debug("Cache CLEAR failure detail for cache='{}'", cacheName, exception);
+			}
+
+			private void logWarn(String operation, Cache cache, Object key, RuntimeException exception) {
+				String cacheName = (cache != null) ? cache.getName() : "unknown";
+				String action = "GET".equals(operation) ? "falling back to DB" : "ignoring";
+				log.warn("Cache {} failed for cache='{}', key='{}'; {} (cause={}: {})", operation, cacheName, key,
+						action, exception.getClass().getSimpleName(), exception.getMessage());
+				log.debug("Cache {} failure detail for cache='{}', key='{}'", operation, cacheName, key, exception);
 			}
 		};
 	}

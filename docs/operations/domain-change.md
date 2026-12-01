@@ -40,9 +40,9 @@ git grep -n 'petclinix' -- src
 
 | 담당 | 확인할 위치 |
 | --- | --- |
-| ① 네트워크 | Route 53 호스팅 영역과 페일오버 레코드, GCP 공지 페이지 로드밸런서의 Google 관리형 인증서 |
-| ② 입구 | 서울 리전 ALB용 ACM 인증서, `us-east-1` CloudFront용 ACM 인증서와 CloudFront 대체 도메인 |
-| ⑤ GitOps | `aws-prod`, `gcp-prod` 오버레이의 앱 ConfigMap을 같은 값으로 변경하고 배포 확인 |
+| ① 네트워크 | Route 53 호스팅 영역과 페일오버 레코드, `health-aws.<새도메인>` 알람용 헬스체크 레코드 및 Route 53 헬스체크 FQDN, GCP 공지 페이지 로드밸런서의 Google 관리형 인증서 |
+| ② 입구 | 서울 리전 ALB용 ACM 인증서(`새도메인`·`health-aws.<새도메인>` SAN 포함), `us-east-1` CloudFront용 ACM 인증서(`새도메인`·`health-aws.<새도메인>` SAN 포함)와 CloudFront 대체 도메인 |
+| ⑤ GitOps | `aws-prod`, `gcp-prod` 오버레이의 앱 ConfigMap과 `overlays/aws-prod/ingress.yaml`(`tls.hosts`의 `새도메인`·`health-aws.<새도메인>`)을 같은 값으로 변경하고 배포 확인 |
 | 임시 서버 담당 | 앱 환경 파일과 Cloudflare 터널의 공개 호스트명 변경 |
 
 관리자 화면에서 이 값을 변경하지 않는다. DNS·인증서·입구 설정이 함께 바뀌어야 하고 파드마다 값이 달라지면 안 되며, 화면을 통한 링크 도메인 변조 위험도 줄이기 위해 배포 설정으로 관리한다. 인증·재설정 링크의 쿼리 문자열은 프록시와 로드밸런서 요청 로그에 기록되지 않도록 담당자가 확인한다.
