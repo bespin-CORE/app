@@ -123,8 +123,9 @@ class SessionModeAndHealthTests {
 	@Test
 	void memoryModeStartsCleanlyForGcpProfile() {
 		try (var ctx = new SpringApplicationBuilder(PetClinicApplication.class).web(WebApplicationType.SERVLET)
-			.run("--spring.profiles.active=gcp-prod", "--spring.sql.init.mode=always", "--server.port=0",
-					"--management.server.port=0", "--spring.docker.compose.enabled=false")) {
+			.run("--spring.profiles.active=gcp-prod", "--database=h2", "--spring.datasource.url=jdbc:h2:mem:gcp-test",
+					"--spring.datasource.username=sa", "--spring.datasource.password=", "--spring.sql.init.mode=always",
+					"--server.port=0", "--management.server.port=0", "--spring.docker.compose.enabled=false")) {
 			assertThat(ctx.getEnvironment().getProperty("vetcore.session.mode")).isEqualTo("memory");
 			assertThat(ctx.getEnvironment().getProperty("spring.cache.type")).isEqualTo("none");
 			assertThat(ctx.getEnvironment().getProperty("vetcore.scheduling.enabled")).isEqualTo("true");

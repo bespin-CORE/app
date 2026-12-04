@@ -1,4 +1,4 @@
-# Stage 1: Gradle 빌드
+# Stage 1: Gradle 빌드 및 Spring Boot Layered JAR 추출
 FROM eclipse-temurin:17-jdk-jammy AS builder
 WORKDIR /workspace
 
@@ -6,21 +6,23 @@ COPY gradlew settings.gradle build.gradle ./
 COPY gradle ./gradle
 COPY src ./src
 
-RUN chmod +x ./gradlew && ./gradlew bootJar --no-daemon
+RUN chmod +x ./gradlew && ./gradlew bootJar --no-daemon \
+    && cp build/libs/spring-petclinic-*-SNAPSHOT.jar /workspace/app.jar \
+    && java -Djarmode=tools -jar /workspace/app.jar extract --layers --destination /workspace/extracted
 
-# Stage 2: 경량 JRE 실행 (Non-Root)
-FROM eclipse-temurin:17-jre-jammy
+# Stage 2: 경량 Alpine JRE 실행 (Non-Root, Layered JAR)
+FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
 ENV TZ=Asia/Seoul
-RUN DEBIAN_FRONTEND=noninteractive apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+RUN apk add --no-cache tzdata \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
-    && rm -rf /var/lib/apt/lists/*
+    && addgroup -S vetcore && adduser -S -G vetcore vetcore
 
-RUN groupadd --system vetcore && useradd --system --gid vetcore vetcore
-COPY --from=builder /workspace/build/libs/spring-petclinic-*-SNAPSHOT.jar /app/app.jar
-RUN chown vetcore:vetcore /app/app.jar
+COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/dependencies/ ./
+COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/spring-boot-loader/ ./
+COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/snapshot-dependencies/ ./
+COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/application/ ./
 
 USER vetcore
 EXPOSE 8080 8081
