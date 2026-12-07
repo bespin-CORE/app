@@ -113,11 +113,11 @@ jobs:
           provenance: false
           sbom: false
 
-      # WEB 은 nginx.conf 만 COPY 하므로 빌드 컨텍스트가 docker/web 입니다.
+      # WEB 은 nginx.conf 와 정적 에셋(src/main/resources/static)을 COPY 하므로 빌드 컨텍스트가 레포 루트입니다.
       - name: Build WEB image (local)
         uses: docker/build-push-action@v6
         with:
-          context: docker/web
+          context: .
           file: docker/web/Dockerfile
           load: true
           push: false
