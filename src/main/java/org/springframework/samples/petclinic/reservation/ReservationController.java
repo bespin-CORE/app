@@ -6,6 +6,8 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+import java.util.Map;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.samples.petclinic.owner.OwnerRepository;
 import org.springframework.samples.petclinic.owner.Pet;
@@ -13,12 +15,14 @@ import org.springframework.samples.petclinic.reservation.ReservationException.Re
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.validation.BindingResult;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.ModelAndView;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import jakarta.validation.Valid;
@@ -39,12 +43,15 @@ class ReservationController {
 
 	private final Clock clock;
 
+	private final ReservationBulkhead bulkhead;
+
 	ReservationController(ReservationService service, TreatmentScheduleRepository schedules, OwnerRepository owners,
-			Clock clock) {
+			Clock clock, ReservationBulkhead bulkhead) {
 		this.service = service;
 		this.schedules = schedules;
 		this.owners = owners;
 		this.clock = clock;
+		this.bulkhead = bulkhead;
 	}
 
 	@GetMapping("/reservations")
@@ -69,21 +76,23 @@ class ReservationController {
 	@PostMapping("/reservations")
 	String book(@Valid @ModelAttribute("reservationForm") ReservationForm form, BindingResult result,
 			Principal principal, Model model, RedirectAttributes redirectAttributes) {
-		if (form.getScheduleId() == null) {
-			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-		}
-		rejectUnregisteredPet(form, result, petChoices(principal, null));
-		if (result.hasErrors()) {
-			return showForm(model, principal, form.getScheduleId(), null);
-		}
-		try {
-			this.service.book(principal.getName(), form.getScheduleId(), form.getPetName(), form.getMemo());
-		}
-		catch (ReservationException ex) {
-			return refused(ex, model, principal, form.getScheduleId(), null);
-		}
-		redirectAttributes.addFlashAttribute("messageKey", "reservation.booked");
-		return "redirect:/reservations";
+		return this.bulkhead.run(() -> {
+			if (form.getScheduleId() == null) {
+				throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+			}
+			rejectUnregisteredPet(form, result, petChoices(principal, null));
+			if (result.hasErrors()) {
+				return showForm(model, principal, form.getScheduleId(), null);
+			}
+			try {
+				this.service.book(principal.getName(), form.getScheduleId(), form.getPetName(), form.getMemo());
+			}
+			catch (ReservationException ex) {
+				return refused(ex, model, principal, form.getScheduleId(), null);
+			}
+			redirectAttributes.addFlashAttribute("messageKey", "reservation.booked");
+			return "redirect:/reservations";
+		});
 	}
 
 	@GetMapping("/reservations/{reservationId}/edit")
@@ -100,35 +109,45 @@ class ReservationController {
 	@PostMapping("/reservations/{reservationId}")
 	String change(@PathVariable int reservationId, @Valid @ModelAttribute("reservationForm") ReservationForm form,
 			BindingResult result, Principal principal, Model model, RedirectAttributes redirectAttributes) {
-		Reservation reservation = mine(principal, reservationId);
-		rejectUnregisteredPet(form, result, petChoices(principal, reservation));
-		if (result.hasErrors()) {
-			return showForm(model, principal, reservation.getSchedule().getId(), reservationId);
-		}
-		try {
-			this.service.change(principal.getName(), reservationId, form.getScheduleId(), form.getPetName(),
-					form.getMemo());
-		}
-		catch (ReservationException ex) {
-			return refused(ex, model, principal, reservation.getSchedule().getId(), reservationId);
-		}
-		redirectAttributes.addFlashAttribute("messageKey", "reservation.changed");
-		return "redirect:/reservations";
+		return this.bulkhead.run(() -> {
+			Reservation reservation = mine(principal, reservationId);
+			rejectUnregisteredPet(form, result, petChoices(principal, reservation));
+			if (result.hasErrors()) {
+				return showForm(model, principal, reservation.getSchedule().getId(), reservationId);
+			}
+			try {
+				this.service.change(principal.getName(), reservationId, form.getScheduleId(), form.getPetName(),
+						form.getMemo());
+			}
+			catch (ReservationException ex) {
+				return refused(ex, model, principal, reservation.getSchedule().getId(), reservationId);
+			}
+			redirectAttributes.addFlashAttribute("messageKey", "reservation.changed");
+			return "redirect:/reservations";
+		});
 	}
 
 	@PostMapping("/reservations/{reservationId}/cancel")
 	String cancel(@PathVariable int reservationId, Principal principal, RedirectAttributes redirectAttributes) {
-		try {
-			this.service.cancel(principal.getName(), reservationId);
-			redirectAttributes.addFlashAttribute("messageKey", "reservation.cancelled");
-		}
-		catch (ReservationException ex) {
-			if (ex.getReason() == Reason.NOT_FOUND) {
-				throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+		return this.bulkhead.run(() -> {
+			try {
+				this.service.cancel(principal.getName(), reservationId);
+				redirectAttributes.addFlashAttribute("messageKey", "reservation.cancelled");
 			}
-			redirectAttributes.addFlashAttribute("errorKey", ex.getMessageKey());
-		}
-		return "redirect:/reservations";
+			catch (ReservationException ex) {
+				if (ex.getReason() == Reason.NOT_FOUND) {
+					throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+				}
+				redirectAttributes.addFlashAttribute("errorKey", ex.getMessageKey());
+			}
+			return "redirect:/reservations";
+		});
+	}
+
+	@ExceptionHandler(ReservationBusyException.class)
+	ModelAndView handleBusy() {
+		return new ModelAndView("error", Map.of("status", HttpStatus.TOO_MANY_REQUESTS.value()),
+				HttpStatus.TOO_MANY_REQUESTS);
 	}
 
 	private Reservation mine(Principal principal, int reservationId) {

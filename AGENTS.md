@@ -83,8 +83,8 @@ AI 도구(Claude Code, Codex, Cursor, Copilot 등)가 읽는 app 레포지토리
     management.endpoint.health.group.dr.include=db,dbWritable
     management.endpoint.health.group.dr.additional-path=server:/dr-health
 
-    # K8s WAS Readiness 프로브 연동 (GitOps 인계 규격: DB 연결 검증 필수 포함)
-    management.endpoint.health.group.readiness.include=readinessState,db
+    # K8s WAS Readiness 프로브 연동 (GitOps 인계 규격: db 대신 dbConnectivity, valkey 모드는 redis 추가)
+    management.endpoint.health.group.readiness.include=readinessState,dbConnectivity
     ```
   - **`dbWritable` 구현 요건**: 승격 전 읽기 전용 DB(Cloud SQL)를 걸러내기 위해 `SELECT @@global.read_only = 0` (MySQL 동등 비교 `=` 사용)을 검증하여 **쓰기 가능한 Primary DB일 때만 `UP`이 되도록** 구성합니다.
   - **참고**: RDS Multi-AZ 장애 조치(Failover) 시 수십 초간 일시적으로 쓰기가 불가능해질 수 있으나, Route 53 헬스체크 임계치(30초 × 3회 = 90초) 설정으로 일시적 순단에 의한 오탐 알람을 방어합니다.
@@ -194,7 +194,7 @@ bespin-CORE/app/
   - `src/main/resources/db/mysql/schema.sql` (테이블 DDL) 및 `data.sql` (초기 기준 데이터)을 단일 진실로 유지합니다.
   - **운영 배포 및 초기화 절차**: 애플리케이션 코드 내 `application-mysql.properties`는 기본 `spring.sql.init.mode=never`로 안전하게 유지합니다. 최초 프로비저닝 시 1회 스키마 초기화는 동시 실행 충돌을 방지하기 위해 GitOps 매니페스트(`overlays/aws-prod`)에서 **replicas를 1로 축소**하고 환경변수 `SPRING_SQL_INIT_MODE=always`를 1회성으로 주입하여 배포합니다. 초기화 완료 확인 즉시 replicas를 정상 복원하고 `never`로 롤백합니다 (담당: ⑤·④). 또한 RDS 스키마가 생성된 이후에 GCP DMS 복제 태스크가 시작되어야 하므로 **'GitOps 1회 초기화 완료 ➔ DMS 복제 기동'**의 선후 관계를 엄수합니다.
   - GCP DR 환경(`application-gcp-prod.properties`): AWS RDS의 DDL/DML이 DMS로 실시간 복제되므로, 읽기 전용 복제본(Cloud SQL) 충돌을 차단하기 위해 처음부터 `spring.sql.init.mode=never`를 고정 적용합니다.
-  - **K8s WAS Readiness 프로브 연동 (GitOps 인계 규격)**: Spring Boot 기본 readiness 프로브 그룹에는 DB 헬스체크가 포함되지 않으므로, `src/main/resources/application.properties`에 `management.endpoint.health.group.readiness.include=readinessState,db`를 반드시 선언하여 DB 연결이 정상일 때만 K8s 서비스 트래픽이 인입되도록 보장합니다.
+  - **K8s WAS Readiness 프로브 연동 (GitOps 인계 규격)**: readiness 그룹에는 `db` 검사를 **넣지 않고** `dbConnectivity`를 넣습니다 (`management.endpoint.health.group.readiness.include=readinessState,dbConnectivity`, `valkey` 모드는 `SessionModeEnvironmentPostProcessor`가 `redis`를 추가). `db` 검사는 풀에서 커넥션을 빌려야 해서, 부하로 HikariCP 풀이 고갈되면 모든 파드에서 동시에 실패해 정상 파드가 한꺼번에 엔드포인트에서 빠지는 연쇄 장애가 발생합니다 (2026-12-06 k6 2차 부하 테스트). `dbConnectivity`(`DbConnectivityHealthIndicator`)는 커넥션을 빌리지 않고 풀 상태만 읽어, 풀 포화(커넥션 존재)는 `UP`, **이 파드의 커넥션이 0개인 상태가 유예 시간(`VETCORE_DB_CONNECTIVITY_GRACE`, 기본 30s) 이상 지속**될 때만 `DOWN`으로 해당 파드만 분리합니다. 리전 단위 DB 장애 감지는 `/dr-health`(`db,dbWritable`)가 담당합니다.
   - 스키마 변경 시 반드시 PR을 통해 데이터 파트(④)와 사전 검토를 수행합니다.
 - **컨테이너 이미지 빌드**:
   - WAS: Multi-stage 빌드 (JDK 17 빌드 ➔ JRE 경량 실행, Non-Root 사용자 실행; OTel Java Agent는 1차 제외, 2단계 분산 트레이싱 확장 시 검토).

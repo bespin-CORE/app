@@ -4,9 +4,18 @@ WORKDIR /workspace
 
 COPY gradlew settings.gradle build.gradle ./
 COPY gradle ./gradle
+COPY docker/was/prefetch-dependencies.gradle /tmp/prefetch-dependencies.gradle
+
+# 의존성 JAR 를 먼저 받아 별도 레이어로 캐시합니다.
+#   src 보다 먼저 두어야 코드만 바뀐 빌드에서 Gradle 의존성을 다시 받지 않습니다.
+#   (`gradle dependencies` 는 그래프만 출력하고 JAR 는 받지 않으므로 init 스크립트로 실제 다운로드)
+RUN chmod +x ./gradlew \
+    && ./gradlew --no-daemon --init-script /tmp/prefetch-dependencies.gradle prefetchDependencies
+
 COPY src ./src
 
-RUN chmod +x ./gradlew && ./gradlew bootJar --no-daemon \
+# --offline: 위 레이어에서 받은 JAR 만으로 빌드되는지 보장 (빠진 의존성이 있으면 여기서 실패)
+RUN ./gradlew bootJar --no-daemon --offline \
     && cp build/libs/spring-petclinic-*-SNAPSHOT.jar /workspace/app.jar \
     && java -Djarmode=tools -jar /workspace/app.jar extract --layers --destination /workspace/extracted
 
@@ -19,10 +28,11 @@ RUN apk add --no-cache tzdata \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && addgroup -S vetcore && adduser -S -G vetcore vetcore
 
-COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/dependencies/ ./
-COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/spring-boot-loader/ ./
-COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/snapshot-dependencies/ ./
-COPY --chown=vetcore:vetcore --from=builder /workspace/extracted/application/ ./
+# 앱 파일은 root 소유(읽기 전용)로 두고 실행만 vetcore 로 합니다 → 앱이 자기 jar·클래스를 고칠 수 없음
+COPY --from=builder /workspace/extracted/dependencies/ ./
+COPY --from=builder /workspace/extracted/spring-boot-loader/ ./
+COPY --from=builder /workspace/extracted/snapshot-dependencies/ ./
+COPY --from=builder /workspace/extracted/application/ ./
 
 USER vetcore
 EXPOSE 8080 8081

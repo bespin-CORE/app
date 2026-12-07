@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.samples.petclinic.account.AppUser;
 import org.springframework.samples.petclinic.account.AppUserRepository;
+import org.springframework.samples.petclinic.mail.MailOutboxRepository;
 import org.springframework.samples.petclinic.reservation.ReservationException.Reason;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -54,6 +55,9 @@ class ReservationServiceTests {
 
 	@Autowired
 	ReservationMailer mailer;
+
+	@Autowired
+	MailOutboxRepository outbox;
 
 	@Autowired
 	PlatformTransactionManager transactionManager;
@@ -369,6 +373,65 @@ class ReservationServiceTests {
 		assertThat(reserved(to)).isEqualTo(1);
 		assertThat(this.service.findMine(user, fromId).getSchedule().getId()).isEqualTo(from);
 		assertThat(this.service.findMine(user, toId).getStatus()).isEqualTo(ReservationStatus.BOOKED);
+	}
+
+	@Test
+	void fullScheduleAfterInsertRollsBackReservationAndOutbox() {
+		Integer scheduleId = openSchedule(1);
+		String loser = newUser();
+		String winner = newUser();
+		long outboxBefore = this.outbox.count();
+
+		TransactionTemplate requiresNew = new TransactionTemplate(this.transactionManager);
+		requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		TreatmentScheduleRepository racingSchedules = (TreatmentScheduleRepository) Proxy.newProxyInstance(
+				TreatmentScheduleRepository.class.getClassLoader(),
+				new Class<?>[] { TreatmentScheduleRepository.class }, (proxy, method, args) -> {
+					if ("tryReserveSeat".equals(method.getName())) {
+						requiresNew.executeWithoutResult(status -> this.service.book(winner, scheduleId, "Win", null));
+					}
+					return method.invoke(this.schedules, args);
+				});
+		ReservationService racingService = new ReservationService(this.reservations, racingSchedules, this.users,
+				this.clock, this.mailer);
+		TransactionTemplate tx = new TransactionTemplate(this.transactionManager);
+
+		assertRefused(Reason.FULL,
+				() -> tx.executeWithoutResult(status -> racingService.book(loser, scheduleId, "Lose", null)));
+
+		assertThat(reserved(scheduleId)).isEqualTo(1);
+		assertThat(this.reservations.countByScheduleIdAndStatus(scheduleId, ReservationStatus.BOOKED)).isEqualTo(1);
+		assertThat(this.reservations.findByUserUsernameOrderByCreatedAtDesc(loser)).isEmpty();
+		assertThat(this.outbox.count()).isEqualTo(outboxBefore);
+	}
+
+	@Test
+	void fullScheduleAfterRebookRollsBackStatusToCancelled() {
+		Integer scheduleId = openSchedule(1);
+		String user = newUser();
+		String winner = newUser();
+		Integer id = this.service.book(user, scheduleId, "Leo", null);
+		this.service.cancel(user, id);
+
+		TransactionTemplate requiresNew = new TransactionTemplate(this.transactionManager);
+		requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		TreatmentScheduleRepository racingSchedules = (TreatmentScheduleRepository) Proxy.newProxyInstance(
+				TreatmentScheduleRepository.class.getClassLoader(),
+				new Class<?>[] { TreatmentScheduleRepository.class }, (proxy, method, args) -> {
+					if ("tryReserveSeat".equals(method.getName())) {
+						requiresNew.executeWithoutResult(status -> this.service.book(winner, scheduleId, "Win", null));
+					}
+					return method.invoke(this.schedules, args);
+				});
+		ReservationService racingService = new ReservationService(this.reservations, racingSchedules, this.users,
+				this.clock, this.mailer);
+		TransactionTemplate tx = new TransactionTemplate(this.transactionManager);
+
+		assertRefused(Reason.FULL,
+				() -> tx.executeWithoutResult(status -> racingService.book(user, scheduleId, "Leo", "retry")));
+
+		assertThat(reserved(scheduleId)).isEqualTo(1);
+		assertThat(this.reservations.findById(id).orElseThrow().getStatus()).isEqualTo(ReservationStatus.CANCELLED);
 	}
 
 }
