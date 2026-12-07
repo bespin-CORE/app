@@ -1,0 +1,170 @@
+package org.springframework.samples.petclinic.reservation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.model;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.view;
+
+import java.time.LocalDate;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.samples.petclinic.account.AppUser;
+import org.springframework.samples.petclinic.account.AppUserRepository;
+import org.springframework.samples.petclinic.owner.Owner;
+import org.springframework.samples.petclinic.owner.OwnerRepository;
+import org.springframework.samples.petclinic.owner.Pet;
+import org.springframework.samples.petclinic.owner.PetTypeRepository;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+/**
+ * Tests for {@link ReservationBulkhead} permit isolation and HTTP 429 behavior.
+ */
+@SpringBootTest(properties = { "vetcore.reservation.max-concurrent=1", "vetcore.scheduling.enabled=false" })
+@AutoConfigureMockMvc
+class ReservationBulkheadTests {
+
+	private static final AtomicInteger SEQUENCE = new AtomicInteger();
+
+	@Autowired
+	MockMvc mockMvc;
+
+	@Autowired
+	AppUserRepository users;
+
+	@Autowired
+	OwnerRepository owners;
+
+	@Autowired
+	PetTypeRepository petTypes;
+
+	@MockitoBean
+	ReservationService service;
+
+	@Test
+	void bulkheadAllowsUpToLimitAndRejectsExcessThenReleases() throws Exception {
+		SimpleMeterRegistry registry = new SimpleMeterRegistry();
+		ReservationBulkhead bulkhead = new ReservationBulkhead(1, registry);
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+
+		ExecutorService pool = Executors.newSingleThreadExecutor();
+		Future<String> first = pool.submit(() -> bulkhead.run(() -> {
+			entered.countDown();
+			try {
+				release.await(5, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+			}
+			return "ok";
+		}));
+
+		assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+		assertThatThrownBy(() -> bulkhead.run(() -> "excess")).isInstanceOf(ReservationBusyException.class);
+		assertThat(registry.counter("vetcore.reservation.bulkhead.rejected").count()).isEqualTo(1.0);
+
+		release.countDown();
+		assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+		pool.shutdown();
+
+		// Permit was released cleanly after the first execution completed.
+		assertThat(bulkhead.run(() -> "next")).isEqualTo("next");
+	}
+
+	@Test
+	void zeroOrNegativeLimitDisablesBulkhead() {
+		ReservationBulkhead disabled = new ReservationBulkhead(0, new SimpleMeterRegistry());
+		assertThat(disabled.run(() -> "ok")).isEqualTo("ok");
+	}
+
+	@Test
+	void controllerReturns429BeforeTouchingServiceWhenBulkheadIsFull() throws Exception {
+		String username = "bh" + SEQUENCE.incrementAndGet() + "@ex.com";
+		AppUser appUser = new AppUser();
+		appUser.setUsername(username);
+		appUser.setPassword("x");
+		appUser.setDisplayName("Bulkhead Tester");
+		appUser.setCreatedAt(java.time.LocalDateTime.now());
+		this.users.saveAndFlush(appUser);
+
+		Owner owner = new Owner();
+		owner.setFirstName("Bulk");
+		owner.setLastName("Tester");
+		owner.setAddress("1 Test Road");
+		owner.setCity("Seoul");
+		owner.setTelephone("01012345678");
+		owner.setAccount(appUser);
+		Pet pet = new Pet();
+		pet.setName("Leo");
+		pet.setBirthDate(LocalDate.of(2020, 1, 15));
+		pet.setType(this.petTypes.findPetTypes().get(0));
+		owner.addPet(pet);
+		this.owners.saveAndFlush(owner);
+
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		when(this.service.book(eq(username), eq(1), eq("Leo"), any())).thenAnswer(invocation -> {
+			entered.countDown();
+			release.await(5, TimeUnit.SECONDS);
+			return 1;
+		});
+
+		ExecutorService pool = Executors.newSingleThreadExecutor();
+		Future<?> first = pool.submit(() -> {
+			this.mockMvc
+				.perform(post("/reservations").with(user(username))
+					.with(csrf())
+					.param("scheduleId", "1")
+					.param("petName", "Leo"))
+				.andReturn();
+			return null;
+		});
+
+		assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+		try {
+			this.mockMvc
+				.perform(post("/reservations").with(user(username))
+					.with(csrf())
+					.param("scheduleId", "1")
+					.param("petName", "Leo"))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(view().name("error"))
+				.andExpect(model().attribute("status", 429));
+
+			this.mockMvc.perform(post("/reservations/1/cancel").with(user(username)).with(csrf()))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(view().name("error"))
+				.andExpect(model().attribute("status", 429));
+		}
+		finally {
+			release.countDown();
+			first.get(5, TimeUnit.SECONDS);
+			pool.shutdown();
+		}
+
+		verify(this.service, times(1)).book(eq(username), eq(1), eq("Leo"), any());
+		verify(this.service, never()).cancel(any(), any());
+	}
+
+}

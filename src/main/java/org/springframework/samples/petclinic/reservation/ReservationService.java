@@ -60,14 +60,16 @@ public class ReservationService {
 		if (existing != null && existing.isBooked()) {
 			throw new ReservationException(Reason.DUPLICATE);
 		}
-		if (this.schedules.tryReserveSeat(scheduleId) == 0) {
-			throw new ReservationException(Reason.FULL);
-		}
+		// Acquire the hot schedule row lock last (after reservation write and mail outbox
+		// enqueue) so lock hold time is minimal and matches cancel()'s lock order.
 		if (existing != null) {
 			if (this.reservations.markRebooked(existing.getId(), petName, memo, now) == 0) {
 				throw new ReservationException(Reason.DUPLICATE);
 			}
 			this.mailer.reservationBooked(existing.getId());
+			if (this.schedules.tryReserveSeat(scheduleId) == 0) {
+				throw new ReservationException(Reason.FULL);
+			}
 			return existing.getId();
 		}
 		Reservation reservation = new Reservation();
@@ -77,16 +79,19 @@ public class ReservationService {
 		reservation.setMemo(memo);
 		reservation.setCreatedAt(now);
 		reservation.setUpdatedAt(now);
+		Integer id;
 		try {
-			Integer id = this.reservations.saveAndFlush(reservation).getId();
-			this.mailer.reservationBooked(id);
-			return id;
+			id = this.reservations.saveAndFlush(reservation).getId();
 		}
 		catch (DataIntegrityViolationException ex) {
 			// The same user sent two requests at once; the unique key let only one in.
-			// Throwing rolls this transaction back, which also returns the seat.
 			throw new ReservationException(Reason.DUPLICATE);
 		}
+		this.mailer.reservationBooked(id);
+		if (this.schedules.tryReserveSeat(scheduleId) == 0) {
+			throw new ReservationException(Reason.FULL);
+		}
+		return id;
 	}
 
 	@Transactional

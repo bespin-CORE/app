@@ -173,7 +173,7 @@ class SessionModeAndHealthTests {
 		assertThat(env.getProperty("spring.session.data.redis.repository-type")).isEqualTo("indexed");
 		assertThat(env.getProperty("spring.session.data.redis.configure-action")).isEqualTo("none");
 		assertThat(env.getProperty("management.endpoint.health.group.readiness.include"))
-			.isEqualTo("readinessState,db,redis");
+			.isEqualTo("readinessState,redis");
 	}
 
 	@Test

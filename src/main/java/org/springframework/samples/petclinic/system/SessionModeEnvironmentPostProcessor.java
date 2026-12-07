@@ -71,7 +71,13 @@ public class SessionModeEnvironmentPostProcessor implements EnvironmentPostProce
 				overrides.put("spring.session.data.redis.repository-type", "indexed");
 				overrides.put("spring.session.data.redis.configure-action", "none");
 				overrides.put("management.health.redis.enabled", "true");
-				overrides.put("management.endpoint.health.group.readiness.include", "readinessState,db,redis");
+				// db excluded from readiness: under load the db check waits on an
+				// exhausted Hikari pool
+				// (connection-timeout 3s), the probe times out and healthy pods leave the
+				// endpoints in a
+				// cascade (k6 2nd load test, 2026-12-06). DB outage detection stays on
+				// /dr-health (db,dbWritable).
+				overrides.put("management.endpoint.health.group.readiness.include", "readinessState,redis");
 			}
 			case "memory" -> {
 				excludes.addAll(REDIS_AUTO_CONFIGS);
