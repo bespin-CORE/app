@@ -1,0 +1,18 @@
+// Docker 빌드 전용 Gradle init 스크립트 (docker/was/Dockerfile 에서만 사용)
+//   `gradle dependencies` 는 의존성 그래프만 출력하고 JAR 파일은 받지 않으므로,
+//   src 복사 전에 컴파일·실행 classpath 의 JAR 를 실제로 내려받아 Docker 레이어로 캐시합니다.
+//   build.gradle 을 건드리지 않기 위해 init 스크립트로 둡니다.
+allprojects {
+	pluginManager.withPlugin('java') {
+		def classpaths = files(
+			configurations.named('compileClasspath'),
+			configurations.named('runtimeClasspath'),
+			configurations.named('annotationProcessor'))
+		tasks.register('prefetchDependencies') {
+			description = 'Downloads compile/runtime/annotationProcessor JARs for Docker layer caching.'
+			doLast {
+				println "Prefetched ${classpaths.files.size()} dependency files"
+			}
+		}
+	}
+}

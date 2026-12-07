@@ -60,16 +60,20 @@ public class ReservationService {
 		if (existing != null && existing.isBooked()) {
 			throw new ReservationException(Reason.DUPLICATE);
 		}
-		// Acquire the hot schedule row lock last (after reservation write and mail outbox
-		// enqueue) so lock hold time is minimal and matches cancel()'s lock order.
+		// Take the schedule row's exclusive lock FIRST. reservations.schedule_id is a
+		// foreign key, so on InnoDB the reservation insert takes a shared lock on the
+		// schedule row. If the insert ran before the seat update, two concurrent bookings
+		// on the same schedule would each hold that shared lock and then wait for the
+		// other to upgrade to exclusive -> deadlock, and the victim would get a 500 instead
+		// of a FULL refusal. Updating the seat first serializes bookings on the row.
+		if (this.schedules.tryReserveSeat(scheduleId) == 0) {
+			throw new ReservationException(Reason.FULL);
+		}
 		if (existing != null) {
 			if (this.reservations.markRebooked(existing.getId(), petName, memo, now) == 0) {
 				throw new ReservationException(Reason.DUPLICATE);
 			}
 			this.mailer.reservationBooked(existing.getId());
-			if (this.schedules.tryReserveSeat(scheduleId) == 0) {
-				throw new ReservationException(Reason.FULL);
-			}
 			return existing.getId();
 		}
 		Reservation reservation = new Reservation();
@@ -79,19 +83,16 @@ public class ReservationService {
 		reservation.setMemo(memo);
 		reservation.setCreatedAt(now);
 		reservation.setUpdatedAt(now);
-		Integer id;
 		try {
-			id = this.reservations.saveAndFlush(reservation).getId();
+			Integer id = this.reservations.saveAndFlush(reservation).getId();
+			this.mailer.reservationBooked(id);
+			return id;
 		}
 		catch (DataIntegrityViolationException ex) {
 			// The same user sent two requests at once; the unique key let only one in.
+			// Throwing rolls this transaction back, which also returns the seat.
 			throw new ReservationException(Reason.DUPLICATE);
 		}
-		this.mailer.reservationBooked(id);
-		if (this.schedules.tryReserveSeat(scheduleId) == 0) {
-			throw new ReservationException(Reason.FULL);
-		}
-		return id;
 	}
 
 	@Transactional

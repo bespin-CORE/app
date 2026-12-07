@@ -23,7 +23,7 @@ public class ReservationBulkhead {
 	private final Counter rejectedCounter;
 
 	@Autowired
-	public ReservationBulkhead(@Value("${vetcore.reservation.max-concurrent:12}") int maxConcurrent,
+	public ReservationBulkhead(@Value("${vetcore.reservation.max-concurrent:8}") int maxConcurrent,
 			ObjectProvider<MeterRegistry> meterRegistry) {
 		this(maxConcurrent, meterRegistry.getIfAvailable());
 	}

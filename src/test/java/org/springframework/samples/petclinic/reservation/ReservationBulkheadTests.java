@@ -69,24 +69,30 @@ class ReservationBulkheadTests {
 		CountDownLatch release = new CountDownLatch(1);
 
 		ExecutorService pool = Executors.newSingleThreadExecutor();
-		Future<String> first = pool.submit(() -> bulkhead.run(() -> {
-			entered.countDown();
+		try {
+			Future<String> first = pool.submit(() -> bulkhead.run(() -> {
+				entered.countDown();
+				try {
+					release.await(5, TimeUnit.SECONDS);
+				}
+				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+				}
+				return "ok";
+			}));
 			try {
-				release.await(5, TimeUnit.SECONDS);
+				assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+				assertThatThrownBy(() -> bulkhead.run(() -> "excess")).isInstanceOf(ReservationBusyException.class);
+				assertThat(registry.counter("vetcore.reservation.bulkhead.rejected").count()).isEqualTo(1.0);
 			}
-			catch (InterruptedException ex) {
-				Thread.currentThread().interrupt();
+			finally {
+				release.countDown();
 			}
-			return "ok";
-		}));
-
-		assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-		assertThatThrownBy(() -> bulkhead.run(() -> "excess")).isInstanceOf(ReservationBusyException.class);
-		assertThat(registry.counter("vetcore.reservation.bulkhead.rejected").count()).isEqualTo(1.0);
-
-		release.countDown();
-		assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
-		pool.shutdown();
+			assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+		}
+		finally {
+			pool.shutdownNow();
+		}
 
 		// Permit was released cleanly after the first execution completed.
 		assertThat(bulkhead.run(() -> "next")).isEqualTo("next");
@@ -131,36 +137,41 @@ class ReservationBulkheadTests {
 		});
 
 		ExecutorService pool = Executors.newSingleThreadExecutor();
-		Future<?> first = pool.submit(() -> {
-			this.mockMvc
-				.perform(post("/reservations").with(user(username))
-					.with(csrf())
-					.param("scheduleId", "1")
-					.param("petName", "Leo"))
-				.andReturn();
-			return null;
-		});
-
-		assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
 		try {
-			this.mockMvc
-				.perform(post("/reservations").with(user(username))
-					.with(csrf())
-					.param("scheduleId", "1")
-					.param("petName", "Leo"))
-				.andExpect(status().isTooManyRequests())
-				.andExpect(view().name("error"))
-				.andExpect(model().attribute("status", 429));
+			Future<?> first = pool.submit(() -> {
+				this.mockMvc
+					.perform(post("/reservations").with(user(username))
+						.with(csrf())
+						.param("scheduleId", "1")
+						.param("petName", "Leo"))
+					.andReturn();
+				return null;
+			});
+			try {
+				assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+				this.mockMvc
+					.perform(post("/reservations").with(user(username))
+						.with(csrf())
+						.param("scheduleId", "1")
+						.param("petName", "Leo"))
+					.andExpect(status().isTooManyRequests())
+					.andExpect(view().name("error"))
+					.andExpect(model().attribute("status", 429));
 
-			this.mockMvc.perform(post("/reservations/1/cancel").with(user(username)).with(csrf()))
-				.andExpect(status().isTooManyRequests())
-				.andExpect(view().name("error"))
-				.andExpect(model().attribute("status", 429));
+				this.mockMvc.perform(post("/reservations/1/cancel").with(user(username)).with(csrf()))
+					.andExpect(status().isTooManyRequests())
+					.andExpect(view().name("error"))
+					.andExpect(model().attribute("status", 429));
+			}
+			finally {
+				release.countDown();
+			}
+			first.get(5, TimeUnit.SECONDS);
 		}
 		finally {
-			release.countDown();
-			first.get(5, TimeUnit.SECONDS);
-			pool.shutdown();
+			// Separate finally so an assertion failure or first.get() exception cannot skip
+			// shutdown
+			pool.shutdownNow();
 		}
 
 		verify(this.service, times(1)).book(eq(username), eq(1), eq("Leo"), any());
