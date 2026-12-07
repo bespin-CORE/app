@@ -64,7 +64,8 @@ public class ReservationService {
 		// foreign key, so on InnoDB the reservation insert takes a shared lock on the
 		// schedule row. If the insert ran before the seat update, two concurrent bookings
 		// on the same schedule would each hold that shared lock and then wait for the
-		// other to upgrade to exclusive -> deadlock, and the victim would get a 500 instead
+		// other to upgrade to exclusive -> deadlock, and the victim would get a 500
+		// instead
 		// of a FULL refusal. Updating the seat first serializes bookings on the row.
 		if (this.schedules.tryReserveSeat(scheduleId) == 0) {
 			throw new ReservationException(Reason.FULL);

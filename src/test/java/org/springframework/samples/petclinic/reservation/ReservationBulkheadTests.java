@@ -169,7 +169,8 @@ class ReservationBulkheadTests {
 			first.get(5, TimeUnit.SECONDS);
 		}
 		finally {
-			// Separate finally so an assertion failure or first.get() exception cannot skip
+			// Separate finally so an assertion failure or first.get() exception cannot
+			// skip
 			// shutdown
 			pool.shutdownNow();
 		}
