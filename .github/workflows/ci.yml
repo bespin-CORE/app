@@ -5,7 +5,10 @@
 #   1) build-and-test     : PR/push/수동 실행 모두에서 JDK 17(Temurin)로 ./gradlew build
 #   2) build-and-push     : push(main)/수동 실행에서만 WAS·WEB 이미지를 빌드
 #                           → keyless OIDC 로 ECR, keyless WIF 로 Artifact Registry 에 푸시
-#   3) update-gitops-tag  : 대상 overlay 의 레지스트리(aws-prod=ECR, gcp-prod=AR)에 이미지 확인 시 gitops 레포 overlay 의 images[].newTag 만 갱신
+#   3) update-gitops-tag  : 레지스트리(aws-prod=ECR, gcp-prod=AR)에 이미지가 확인된 overlay 의 images[].newTag 만 갱신
+#                           - push(main) : ECR·AR 모두 성공하면 aws-prod + gcp-prod 를 "커밋 1개 + PR 1개"로 동시 갱신
+#                                          한쪽만 성공하면 성공한 overlay 만 갱신하고 PR 본문에 미동기화 경고를 남김
+#                           - 수동 실행  : inputs.overlay 로 고른 overlay 1개만 갱신(기존 동작 유지)
 # 왜 이렇게 하는가:
 #   - 정적 장기 키를 쓰지 않기 위해(AGENTS.md A6) AWS/GCP 모두 keyless 인증만 사용합니다.
 #   - ECR 은 IMMUTABLE 태그이므로 커밋 SHA 기반 고유 태그(sha-xxxxxxx)만 푸시합니다.
@@ -82,6 +85,8 @@ jobs:
       # 레지스트리별 푸시 확인 결과. update-gitops-tag 가 대상 overlay 와 같은 레지스트리인지 보고 게이트합니다.
       #   ecr_pushed : vetcore/was, vetcore/web 둘 다 ECR 에 존재(이번에 푸시 또는 기존 재사용)하면 'true'
       #   ar_pushed  : 둘 다 GCP Artifact Registry 에 존재하면 'true'
+      #                (pushed=true 는 ar-push 스크립트가 끝까지 성공해야만 기록되므로,
+      #                 continue-on-error 로 실패를 삼켜도 실패 시에는 항상 'false' 입니다)
       ecr_pushed: ${{ steps.ecr-push.outputs.pushed || 'false' }}
       ar_pushed: ${{ steps.ar-push.outputs.pushed || 'false' }}
     steps:
@@ -160,15 +165,26 @@ jobs:
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       # ---- GCP Artifact Registry (keyless WIF) : 변수 3개 모두 있을 때만 ----
+      # continue-on-error 를 두는 이유:
+      #   GCP 는 보조 클라우드이므로 WIF 인증이나 AR 푸시가 실패해도 job 전체를 실패시키지 않습니다.
+      #   → job 이 실패하면 update-gitops-tag 가 통째로 건너뛰어져, 이미 ECR 에 올라간 이미지로
+      #     aws-prod 를 갱신하는 것까지 막히기 때문입니다.
+      #   대신 실패 시 ar_pushed 가 'false' 로 남아 gcp-prod 는 갱신되지 않고(ImagePullBackOff 방지),
+      #   push(main) 실행이면 gitops PR 본문에 "gcp-prod 미동기화" 경고가 남습니다.
+      #   ECR 푸시는 continue-on-error 없이 기존처럼 실패 시 job 을 실패시킵니다(1차 운영 경로).
       - name: Authenticate to Google Cloud (keyless WIF)
+        id: gcp-auth
+        continue-on-error: true
         if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_CI_PUSH_SA_EMAIL != '' && vars.GCP_AR_REGISTRY != ''
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_CI_PUSH_SA_EMAIL }}
+      # GCP 인증이 성공(outcome == 'success')했을 때만 푸시합니다. 실패해도 job 은 계속 진행됩니다.
       - name: Tag & push to Artifact Registry
-        if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_CI_PUSH_SA_EMAIL != '' && vars.GCP_AR_REGISTRY != ''
+        if: steps.gcp-auth.outcome == 'success'
         id: ar-push
+        continue-on-error: true
         env:
           AR: ${{ vars.GCP_AR_REGISTRY }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -193,13 +209,17 @@ jobs:
   # ---------------------------------------------------------------------------
   update-gitops-tag:
     needs: build-and-push
-    # 대상 overlay 와 같은 레지스트리에 이미지가 확인된 경우에만 태그를 갱신합니다.
-    #   overlay 결정: push 는 aws-prod 고정, 수동 실행은 inputs.overlay
+    # 레지스트리에 이미지가 확인된 overlay 만 갱신합니다.
     #   aws-prod → ECR(ecr_pushed), gcp-prod → Artifact Registry(ar_pushed)
     #   (예: ECR 만 푸시됐는데 gcp-prod 를 갱신하면 클러스터가 없는 이미지를 당겨 ImagePullBackOff 발생)
+    #   - 수동 실행(workflow_dispatch): inputs.overlay 1개만, 해당 레지스트리 푸시가 확인될 때만 실행
+    #   - push(main): 둘 중 하나라도 푸시되면 실행하고, 실제 대상 overlay 는 step 에서 결정
     if: >-
-      ((inputs.overlay || 'aws-prod') == 'aws-prod' && needs.build-and-push.outputs.ecr_pushed == 'true') ||
-      ((inputs.overlay || 'aws-prod') == 'gcp-prod' && needs.build-and-push.outputs.ar_pushed == 'true')
+      (github.event_name == 'workflow_dispatch' && (
+        (inputs.overlay == 'aws-prod' && needs.build-and-push.outputs.ecr_pushed == 'true') ||
+        (inputs.overlay == 'gcp-prod' && needs.build-and-push.outputs.ar_pushed == 'true'))) ||
+      (github.event_name != 'workflow_dispatch' && (
+        needs.build-and-push.outputs.ecr_pushed == 'true' || needs.build-and-push.outputs.ar_pushed == 'true'))
     runs-on: ubuntu-latest
     # 동시에 여러 커밋이 gitops 를 갱신하면 push 충돌이 나므로 직렬화하고 취소하지 않습니다.
     concurrency:
@@ -209,9 +229,13 @@ jobs:
       GITOPS_TOKEN: ${{ secrets.GITOPS_TOKEN }}
       GITOPS_REPO: ${{ vars.GITOPS_REPO }}
       TAG: ${{ needs.build-and-push.outputs.tag }}
-      OVERLAY: ${{ inputs.overlay || 'aws-prod' }}
     steps:
-      - name: Update newTag in gitops overlay
+      - name: Update newTag in gitops overlays
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_OVERLAY: ${{ inputs.overlay }}
+          ECR_PUSHED: ${{ needs.build-and-push.outputs.ecr_pushed }}
+          AR_PUSHED: ${{ needs.build-and-push.outputs.ar_pushed }}
         run: |
           set -euo pipefail
           # 토큰/레포 미등록 시 실패 대신 안내만 남기고 정상 종료
@@ -220,22 +244,40 @@ jobs:
             exit 0
           fi
 
+          # 대상 overlay 목록 결정
+          #   수동 실행 : inputs.overlay 1개
+          #   push      : 푸시가 확인된 레지스트리의 overlay 전부(둘 다 성공이면 aws-prod, gcp-prod 동시)
+          OVERLAYS=()
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            OVERLAYS=("${INPUT_OVERLAY}")
+          else
+            [ "${ECR_PUSHED}" = "true" ] && OVERLAYS+=("aws-prod")
+            [ "${AR_PUSHED}" = "true" ] && OVERLAYS+=("gcp-prod")
+          fi
+          if [ "${#OVERLAYS[@]}" -eq 0 ]; then
+            echo "::notice::갱신할 overlay 가 없습니다."
+            exit 0
+          fi
+          echo "대상 overlay: ${OVERLAYS[*]}"
+
           git clone --depth 1 "https://x-access-token:${GITOPS_TOKEN}@github.com/${GITOPS_REPO}.git" gitops
           cd gitops
-          FILE="overlays/${OVERLAY}/kustomization.yaml"
 
-          # images: 블록에서 "- name: vetcore/web|was" 바로 아래 항목의 newTag 줄만 교체합니다.
-          # newName(<AWS_ACCOUNT_ID>/<GCP_PROJECT_ID> 플레이스홀더)은 Kustomize replacements 가
-          # 클러스터 측에서 치환하므로 절대 건드리지 않습니다.
-          awk -v tag="${TAG}" '
-            /^[[:space:]]*- name: vetcore\/(web|was)[[:space:]]*$/ { inimg=1; print; next }
-            /^[[:space:]]*- / { inimg=0 }
-            inimg && /^[[:space:]]*newTag:/ { sub(/newTag:.*/, "newTag: \"" tag "\""); inimg=0 }
-            { print }
-          ' "${FILE}" > "${FILE}.tmp" && mv "${FILE}.tmp" "${FILE}"
+          for overlay in "${OVERLAYS[@]}"; do
+            FILE="overlays/${overlay}/kustomization.yaml"
+            # images: 블록에서 "- name: vetcore/web|was" 바로 아래 항목의 newTag 줄만 교체합니다.
+            # newName(<AWS_ACCOUNT_ID>/<GCP_PROJECT_ID> 플레이스홀더)은 Kustomize replacements 가
+            # 클러스터 측에서 치환하므로 절대 건드리지 않습니다.
+            awk -v tag="${TAG}" '
+              /^[[:space:]]*- name: vetcore\/(web|was)[[:space:]]*$/ { inimg=1; print; next }
+              /^[[:space:]]*- / { inimg=0 }
+              inimg && /^[[:space:]]*newTag:/ { sub(/newTag:.*/, "newTag: \"" tag "\""); inimg=0 }
+              { print }
+            ' "${FILE}" > "${FILE}.tmp" && mv "${FILE}.tmp" "${FILE}"
 
-          # 두 이미지 모두 갱신되었는지 검증
-          [ "$(grep -c "newTag: \"${TAG}\"" "${FILE}")" -eq 2 ] || { echo "::error::newTag 갱신 실패"; exit 1; }
+            # 두 이미지 모두 갱신되었는지 overlay 별로 검증
+            [ "$(grep -c "newTag: \"${TAG}\"" "${FILE}")" -eq 2 ] || { echo "::error::${overlay} newTag 갱신 실패"; exit 1; }
+          done
           git --no-pager diff
 
           if git diff --quiet; then
@@ -243,15 +285,35 @@ jobs:
             exit 0
           fi
 
+          # 이름 규칙: 두 overlay 동시 갱신이면 prod, 하나면 해당 overlay 이름
+          if [ "${#OVERLAYS[@]}" -eq 2 ]; then
+            BRANCH="ci/prod-${TAG}"
+            COMMIT_MSG="chore(prod): bump aws-prod, gcp-prod vetcore/web, vetcore/was to ${TAG}"
+            PR_TITLE="chore(prod): bump image tag to ${TAG}"
+          else
+            BRANCH="ci/${OVERLAYS[0]}-${TAG}"
+            COMMIT_MSG="chore(${OVERLAYS[0]}): bump vetcore/web, vetcore/was to ${TAG}"
+            PR_TITLE="chore(${OVERLAYS[0]}): bump image tag to ${TAG}"
+          fi
+
+          PR_BODY="app 커밋 ${GITHUB_SHA} 이미지 태그 갱신 (자동 생성)"$'\n\n'"갱신된 overlay: ${OVERLAYS[*]}"
+          # push 실행에서 한쪽 레지스트리만 성공한 경우, 리뷰어가 놓치지 않도록 미동기화 경고를 붙입니다.
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            if [ "${ECR_PUSHED}" = "true" ] && [ "${AR_PUSHED}" != "true" ]; then
+              PR_BODY+=$'\n\n'"⚠️ 경고: GCP Artifact Registry 푸시가 확인되지 않아 overlays/gcp-prod는 미동기화 상태입니다. GCP CI 로그 확인 후 수동 동기화가 필요합니다."
+            elif [ "${AR_PUSHED}" = "true" ] && [ "${ECR_PUSHED}" != "true" ]; then
+              PR_BODY+=$'\n\n'"⚠️ 경고: AWS ECR 푸시가 확인되지 않아 overlays/aws-prod는 미동기화 상태입니다. AWS CI 로그 확인 후 수동 동기화가 필요합니다."
+            fi
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(${OVERLAY}): bump vetcore/web, vetcore/was to ${TAG}"
+          git commit -am "${COMMIT_MSG}"
 
           # main 직접 push 시도 → 브랜치 보호로 거부되면 브랜치 push 후 PR 생성(사람 1명 승인)
           if ! git push origin HEAD:main; then
-            BRANCH="ci/${OVERLAY}-${TAG}"
             git push origin "HEAD:${BRANCH}"
             GH_TOKEN="${GITOPS_TOKEN}" gh pr create --repo "${GITOPS_REPO}" --base main --head "${BRANCH}" \
-              --title "chore(${OVERLAY}): bump image tag to ${TAG}" \
-              --body "app 커밋 ${GITHUB_SHA} 이미지 태그 갱신 (자동 생성)"
+              --title "${PR_TITLE}" \
+              --body "${PR_BODY}"
           fi
