@@ -236,6 +236,7 @@ jobs:
           INPUT_OVERLAY: ${{ inputs.overlay }}
           ECR_PUSHED: ${{ needs.build-and-push.outputs.ecr_pushed }}
           AR_PUSHED: ${{ needs.build-and-push.outputs.ar_pushed }}
+          GITOPS_PR_REVIEWER: ${{ vars.GITOPS_PR_REVIEWER || 'qorgh529' }}
         run: |
           set -euo pipefail
           # 토큰/레포 미등록 시 실패 대신 안내만 남기고 정상 종료
@@ -313,7 +314,14 @@ jobs:
           # main 직접 push 시도 → 브랜치 보호로 거부되면 브랜치 push 후 PR 생성(사람 1명 승인)
           if ! git push origin HEAD:main; then
             git push origin "HEAD:${BRANCH}"
-            GH_TOKEN="${GITOPS_TOKEN}" gh pr create --repo "${GITOPS_REPO}" --base main --head "${BRANCH}" \
+            PR_URL="$(GH_TOKEN="${GITOPS_TOKEN}" gh pr create --repo "${GITOPS_REPO}" --base main --head "${BRANCH}" \
               --title "${PR_TITLE}" \
-              --body "${PR_BODY}"
+              --body "${PR_BODY}")"
+            echo "생성된 PR: ${PR_URL}"
+            # vetcoreah-ops 가 PR 을 생성하면 운영 담당자(기본 qorgh529, vars.GITOPS_PR_REVIEWER 로 변경 가능)를
+            # 자동 리뷰어로 지정합니다. 토큰 소유자와 리뷰어가 같으면 GitHub 가 거부하므로
+            # 실패해도 경고만 남기고 CI 는 실패시키지 않습니다.
+            if [ -n "${GITOPS_PR_REVIEWER}" ] && [ -n "${PR_URL}" ]; then
+              GH_TOKEN="${GITOPS_TOKEN}" gh pr edit "${PR_URL}" --add-reviewer "${GITOPS_PR_REVIEWER}" || echo "::warning::리뷰어(${GITOPS_PR_REVIEWER}) 자동 지정 실패(PR 작성자와 동일하거나 권한 부족일 수 있음)"
+            fi
           fi
