@@ -37,4 +37,7 @@ COPY --from=builder /workspace/extracted/application/ ./
 USER vetcore
 EXPOSE 8080 8081
 
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+# MaxRAMPercentage 60: 컨테이너 limit 1536Mi 기준 힙 상한 약 920Mi.
+#   5차 부하테스트 실측 RSS 804MiB 중 힙 299MiB → 힙 외(메타스페이스·코드 캐시·스레드 스택·GC 구조) 약 500MiB.
+#   75%(1152Mi)면 힙이 상한까지 커질 때 1152 + 500 ≈ 1650Mi 로 limit 을 넘어 OOMKilled 가능, 60%는 약 1420Mi 로 limit 안.
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=60.0", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
