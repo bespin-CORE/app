@@ -11,7 +11,7 @@ public interface PartnerHospitalRepository extends JpaRepository<PartnerHospital
 	@Cacheable("hospitals")
 	List<PartnerHospital> findAllByOrderByRegionAscNameAsc();
 
-	@Cacheable("hospitals")
+	@Cacheable("hospitalsByRegion")
 	List<PartnerHospital> findByRegionOrderByNameAsc(String region);
 
 	@Cacheable("hospitalRegions")
