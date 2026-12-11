@@ -8,6 +8,7 @@ import java.util.List;
 
 import java.util.Map;
 
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.samples.petclinic.owner.OwnerRepository;
 import org.springframework.samples.petclinic.owner.Pet;
@@ -144,7 +145,9 @@ class ReservationController {
 		});
 	}
 
-	@ExceptionHandler(ReservationBusyException.class)
+	// Busy pod (bulkhead) or the database gave up waiting for the schedule row lock
+	// (lock wait timeout or deadlock victim): both mean "try again", not a server fault.
+	@ExceptionHandler({ ReservationBusyException.class, PessimisticLockingFailureException.class })
 	ModelAndView handleBusy() {
 		return new ModelAndView("error", Map.of("status", HttpStatus.TOO_MANY_REQUESTS.value()),
 				HttpStatus.TOO_MANY_REQUESTS);

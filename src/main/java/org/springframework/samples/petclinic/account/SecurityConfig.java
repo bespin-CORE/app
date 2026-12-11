@@ -1,5 +1,6 @@
 package org.springframework.samples.petclinic.account;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -56,9 +57,16 @@ public class SecurityConfig {
 		return provider;
 	}
 
+	/**
+	 * BCrypt cost (log2 rounds). Lowered from the default 10 to 8 to cut the CPU each
+	 * login spends on hashing to about a quarter; offline guessing against a leaked hash
+	 * gets cheaper by the same factor. The cost is stored inside each hash, so hashes
+	 * made at 10 still verify (at cost 10) and only new or changed passwords use the new
+	 * value.
+	 */
 	@Bean
-	PasswordEncoder passwordEncoder() {
-		return new BCryptPasswordEncoder();
+	PasswordEncoder passwordEncoder(@Value("${vetcore.security.bcrypt-strength:8}") int strength) {
+		return new BCryptPasswordEncoder(strength);
 	}
 
 }
