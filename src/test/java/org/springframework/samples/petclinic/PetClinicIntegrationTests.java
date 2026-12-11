@@ -63,6 +63,20 @@ public class PetClinicIntegrationTests {
 		assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
 	}
 
+	// Resource chain is disabled (application.properties), so the layout must use the
+	// version-fixed webjar path and that path must still be served without the WebJars
+	// locator.
+	@Test
+	void fontAwesomeWebjarUsesFixedVersionPath() {
+		RestTemplate template = builder.baseUri("http://localhost:" + port).build();
+		String path = "/webjars/font-awesome/4.7.0/css/font-awesome.min.css";
+		ResponseEntity<String> home = template.exchange(RequestEntity.get("/").build(), String.class);
+		assertThat(home.getStatusCode()).isEqualTo(HttpStatus.OK);
+		assertThat(home.getBody()).contains(path);
+		ResponseEntity<String> css = template.exchange(RequestEntity.get(path).build(), String.class);
+		assertThat(css.getStatusCode()).isEqualTo(HttpStatus.OK);
+	}
+
 	public static void main(String[] args) {
 		SpringApplication.run(PetClinicApplication.class, "--spring.docker.compose.lifecycle-management=NONE");
 	}

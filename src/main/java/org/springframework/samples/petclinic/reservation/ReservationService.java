@@ -3,7 +3,9 @@ package org.springframework.samples.petclinic.reservation;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.samples.petclinic.account.AppUser;
 import org.springframework.samples.petclinic.account.AppUserRepository;
@@ -29,6 +31,8 @@ public class ReservationService {
 
 	private final ReservationMailer mailer;
 
+	private SeatLockTimeout seatLockTimeout;
+
 	public ReservationService(ReservationRepository reservations, TreatmentScheduleRepository schedules,
 			AppUserRepository users, Clock clock, ReservationMailer mailer) {
 		this.reservations = reservations;
@@ -36,6 +40,18 @@ public class ReservationService {
 		this.users = users;
 		this.clock = clock;
 		this.mailer = mailer;
+	}
+
+	/** Optional: when absent (plain unit tests) the database lock wait is left alone. */
+	@Autowired(required = false)
+	void setSeatLockTimeout(SeatLockTimeout seatLockTimeout) {
+		this.seatLockTimeout = seatLockTimeout;
+	}
+
+	private void capLockWait() {
+		if (this.seatLockTimeout != null) {
+			this.seatLockTimeout.apply();
+		}
 	}
 
 	@Transactional(readOnly = true)
@@ -67,6 +83,10 @@ public class ReservationService {
 		// other to upgrade to exclusive -> deadlock, and the victim would get a 500
 		// instead
 		// of a FULL refusal. Updating the seat first serializes bookings on the row.
+		// Everything that does not need the lock (recipient lookup, mail rendering) is
+		// done before it, so the row lock covers only the two inserts and the commit.
+		Optional<ReservationMailer.Prepared> mail = this.mailer.prepareBooked(schedule, user.getId(), petName);
+		capLockWait();
 		if (this.schedules.tryReserveSeat(scheduleId) == 0) {
 			throw new ReservationException(Reason.FULL);
 		}
@@ -74,7 +94,7 @@ public class ReservationService {
 			if (this.reservations.markRebooked(existing.getId(), petName, memo, now) == 0) {
 				throw new ReservationException(Reason.DUPLICATE);
 			}
-			this.mailer.reservationBooked(existing.getId());
+			this.mailer.enqueue(mail);
 			return existing.getId();
 		}
 		Reservation reservation = new Reservation();
@@ -86,7 +106,7 @@ public class ReservationService {
 		reservation.setUpdatedAt(now);
 		try {
 			Integer id = this.reservations.saveAndFlush(reservation).getId();
-			this.mailer.reservationBooked(id);
+			this.mailer.enqueue(mail);
 			return id;
 		}
 		catch (DataIntegrityViolationException ex) {
@@ -107,11 +127,14 @@ public class ReservationService {
 		if (!reservation.getSchedule().isChangeableAt(now)) {
 			throw new ReservationException(Reason.ENDED);
 		}
+		capLockWait();
 		if (this.reservations.markCancelled(reservationId, scheduleId, now) == 0) {
 			throw new ReservationException(Reason.NOT_FOUND);
 		}
-		this.schedules.releaseSeat(scheduleId);
+		// Queue the mail before touching the schedule row, so the popular row's lock is
+		// held only for the seat update and the commit.
 		this.mailer.reservationCancelled(reservationId);
+		this.schedules.releaseSeat(scheduleId);
 	}
 
 	/**
@@ -149,6 +172,7 @@ public class ReservationService {
 				throw new ReservationException(Reason.DUPLICATE);
 			}
 		}
+		capLockWait();
 		if (this.reservations.moveToSchedule(reservationId, oldScheduleId, target, petName, memo, now) == 0) {
 			throw new ReservationException(Reason.NOT_FOUND);
 		}
