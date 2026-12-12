@@ -26,9 +26,9 @@ public class SecurityConfig {
 			.hasRole(AppUser.ROLE_STAFF)
 			.requestMatchers("/reservations/**", "/my/**")
 			.authenticated()
-			.requestMatchers("/", "/resources/**", "/webjars/**", "/error", "/oups", "/login", "/signup",
-					"/verify-email", "/verify-email/resend", "/password/**", "/hospitals/**", "/schedules/**",
-					"/api/schedules/**", "/vets", "/vets.html", "/dr-health", "/actuator/health/**", "/actuator/info",
+			.requestMatchers("/", "/resources/**", "/webjars/**", "/error", "/login", "/signup", "/verify-email",
+					"/verify-email/resend", "/password/**", "/hospitals/**", "/schedules/**", "/api/schedules/**",
+					"/vets", "/vets.html", "/dr-health", "/actuator/health/**", "/actuator/info",
 					"/actuator/prometheus")
 			.permitAll()
 			.anyRequest()
