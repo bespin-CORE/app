@@ -15,7 +15,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.view;
 
+import java.time.Duration;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -40,7 +44,8 @@ import org.springframework.test.web.servlet.MockMvc;
 /**
  * Tests for {@link ReservationBulkhead} permit isolation and HTTP 429 behavior.
  */
-@SpringBootTest(properties = { "vetcore.reservation.max-concurrent=1", "vetcore.scheduling.enabled=false" })
+@SpringBootTest(properties = { "vetcore.reservation.max-concurrent=1", "vetcore.reservation.max-wait=0s",
+		"vetcore.scheduling.enabled=false" })
 @AutoConfigureMockMvc
 class ReservationBulkheadTests {
 
@@ -64,7 +69,7 @@ class ReservationBulkheadTests {
 	@Test
 	void bulkheadAllowsUpToLimitAndRejectsExcessThenReleases() throws Exception {
 		SimpleMeterRegistry registry = new SimpleMeterRegistry();
-		ReservationBulkhead bulkhead = new ReservationBulkhead(1, registry);
+		ReservationBulkhead bulkhead = new ReservationBulkhead(1, Duration.ZERO, 0, registry);
 		CountDownLatch entered = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 
@@ -100,8 +105,95 @@ class ReservationBulkheadTests {
 
 	@Test
 	void zeroOrNegativeLimitDisablesBulkhead() {
-		ReservationBulkhead disabled = new ReservationBulkhead(0, new SimpleMeterRegistry());
+		ReservationBulkhead disabled = new ReservationBulkhead(0, Duration.ZERO, 0, new SimpleMeterRegistry());
 		assertThat(disabled.run(() -> "ok")).isEqualTo("ok");
+	}
+
+	@Test
+	void excessRequestsWaitAndEnterInArrivalOrder() throws Exception {
+		SimpleMeterRegistry registry = new SimpleMeterRegistry();
+		ReservationBulkhead bulkhead = new ReservationBulkhead(1, Duration.ofSeconds(10), 20, registry);
+		CountDownLatch release = new CountDownLatch(1);
+		List<Integer> admitted = Collections.synchronizedList(new ArrayList<>());
+		ExecutorService pool = Executors.newCachedThreadPool();
+		try {
+			List<Future<?>> all = new ArrayList<>();
+			all.add(hold(pool, bulkhead, release));
+			for (int i = 1; i <= 20; i++) {
+				int arrival = i;
+				all.add(pool.submit(() -> bulkhead.run(() -> admitted.add(arrival))));
+				awaitWaiting(bulkhead, i);
+			}
+			release.countDown();
+			for (Future<?> each : all) {
+				each.get(10, TimeUnit.SECONDS);
+			}
+		}
+		finally {
+			release.countDown();
+			pool.shutdownNow();
+		}
+
+		assertThat(admitted).hasSize(20).isSorted();
+		assertThat(registry.counter("vetcore.reservation.bulkhead.rejected").count()).isZero();
+		assertThat(registry.timer("vetcore.reservation.bulkhead.wait").count()).isEqualTo(20);
+		assertThat(bulkhead.waitingCount()).isZero();
+	}
+
+	@Test
+	void refusesAtOnceWhenTheQueueIsFullAndAfterMaxWaitOtherwise() throws Exception {
+		SimpleMeterRegistry registry = new SimpleMeterRegistry();
+		ReservationBulkhead bulkhead = new ReservationBulkhead(1, Duration.ofMillis(800), 1, registry);
+		CountDownLatch release = new CountDownLatch(1);
+		ExecutorService pool = Executors.newCachedThreadPool();
+		try {
+			Future<?> holder = hold(pool, bulkhead, release);
+			Future<?> waiter = pool.submit(() -> bulkhead.run(() -> "late"));
+			awaitWaiting(bulkhead, 1);
+
+			assertThatThrownBy(() -> bulkhead.run(() -> "overflow")).isInstanceOf(ReservationBusyException.class);
+			assertThat(waiter.isDone()).isFalse();
+			assertThatThrownBy(() -> waiter.get(5, TimeUnit.SECONDS))
+				.hasCauseInstanceOf(ReservationBusyException.class);
+
+			release.countDown();
+			holder.get(5, TimeUnit.SECONDS);
+		}
+		finally {
+			release.countDown();
+			pool.shutdownNow();
+		}
+
+		assertThat(registry.counter("vetcore.reservation.bulkhead.rejected").count()).isEqualTo(2.0);
+		assertThat(bulkhead.waitingCount()).isZero();
+		assertThat(bulkhead.run(() -> "next")).isEqualTo("next");
+	}
+
+	private static Future<?> hold(ExecutorService pool, ReservationBulkhead bulkhead, CountDownLatch release)
+			throws InterruptedException {
+		CountDownLatch entered = new CountDownLatch(1);
+		Future<?> holder = pool.submit(() -> bulkhead.run(() -> {
+			entered.countDown();
+			try {
+				return release.await(10, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				return false;
+			}
+		}));
+		assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+		return holder;
+	}
+
+	private static void awaitWaiting(ReservationBulkhead bulkhead, int expected) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while ((bulkhead.waitingCount() < expected || bulkhead.queuedCount() < expected)
+				&& System.nanoTime() < deadline) {
+			Thread.sleep(2);
+		}
+		assertThat(bulkhead.waitingCount()).isEqualTo(expected);
+		assertThat(bulkhead.queuedCount()).isEqualTo(expected);
 	}
 
 	@Test

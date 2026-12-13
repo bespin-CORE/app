@@ -76,6 +76,11 @@ public class ReservationService {
 		if (existing != null && existing.isBooked()) {
 			throw new ReservationException(Reason.DUPLICATE);
 		}
+		// Sold out already: refuse without queueing for the row lock. Only a shortcut;
+		// the conditional update below is still what keeps the count within capacity.
+		if (schedule.isFull()) {
+			throw new ReservationException(Reason.FULL);
+		}
 		// Take the schedule row's exclusive lock FIRST. reservations.schedule_id is a
 		// foreign key, so on InnoDB the reservation insert takes a shared lock on the
 		// schedule row. If the insert ran before the seat update, two concurrent bookings

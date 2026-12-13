@@ -17,6 +17,14 @@
 package org.springframework.samples.petclinic;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+
+import java.sql.Connection;
+import java.sql.Statement;
+import java.time.Duration;
+
+import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledInNativeImage;
@@ -26,9 +34,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.RequestEntity;
 import org.springframework.http.ResponseEntity;
+import org.springframework.samples.petclinic.system.WarmupStep;
 import org.springframework.samples.petclinic.vet.VetRepository;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.aot.DisabledInAotMode;
@@ -58,6 +68,26 @@ class MySqlIntegrationTests {
 
 	@Autowired
 	private RestTemplateBuilder builder;
+
+	@Autowired
+	private DataSource dataSource;
+
+	@Autowired
+	private WarmupStep warmup;
+
+	@Test
+	void reservationWarmupCancelsABlockedRead() throws Exception {
+		try (Connection connection = this.dataSource.getConnection(); Statement lock = connection.createStatement()) {
+			lock.execute("LOCK TABLES users WRITE");
+			try {
+				assertTimeoutPreemptively(Duration.ofSeconds(5),
+						() -> assertThatThrownBy(this.warmup::warm).isInstanceOf(QueryTimeoutException.class));
+			}
+			finally {
+				lock.execute("UNLOCK TABLES");
+			}
+		}
+	}
 
 	@Test
 	void findAll() {
