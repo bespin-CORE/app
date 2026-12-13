@@ -7,8 +7,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -102,6 +108,7 @@ class StartupWarmup implements ApplicationRunner {
 		int logins = 0;
 		int stepRuns = 0;
 		LoginForm form = openLoginForm(client, port);
+		List<WarmupStep> activeSteps = new ArrayList<>(this.steps);
 		for (int i = 0; i < this.iterations; i++) {
 			for (String path : WARMUP_PATHS) {
 				if (sendGet(client, port, path)) {
@@ -111,9 +118,22 @@ class StartupWarmup implements ApplicationRunner {
 			if (form != null && submitLogin(client, port, form)) {
 				logins++;
 			}
-			for (WarmupStep step : this.steps) {
-				if (runStep(step)) {
-					stepRuns++;
+			for (Iterator<WarmupStep> iterator = activeSteps.iterator(); iterator.hasNext();) {
+				WarmupStep step = iterator.next();
+				try {
+					if (runStep(step)) {
+						stepRuns++;
+					}
+				}
+				catch (TimeoutException ex) {
+					// A driver may still be unwinding. Do not queue another run of this
+					// step.
+					iterator.remove();
+					log.warn("Warmup step timed out: " + step.getClass().getSimpleName());
+				}
+				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+					return;
 				}
 			}
 		}
@@ -163,14 +183,24 @@ class StartupWarmup implements ApplicationRunner {
 		return response != null && response.statusCode() == 302;
 	}
 
-	private boolean runStep(WarmupStep step) {
+	private boolean runStep(WarmupStep step) throws InterruptedException, TimeoutException {
+		FutureTask<Void> task = new FutureTask<>(step::warm, null);
+		Thread worker = new Thread(task, "startup-warmup-step");
+		worker.setDaemon(true);
+		worker.start();
 		try {
-			step.warm();
+			task.get(this.requestTimeout.toNanos(), TimeUnit.NANOSECONDS);
 			return true;
 		}
-		catch (RuntimeException ex) {
-			log.debug("Warmup step failed: " + step.getClass().getSimpleName(), ex);
+		catch (ExecutionException ex) {
+			if (ex.getCause() instanceof Error error) {
+				throw error;
+			}
+			log.debug("Warmup step failed: " + step.getClass().getSimpleName(), ex.getCause());
 			return false;
+		}
+		finally {
+			task.cancel(true);
 		}
 	}
 

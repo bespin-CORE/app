@@ -7,6 +7,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpServer;
@@ -70,6 +72,37 @@ class StartupWarmupTests {
 			server.stop(0);
 		}
 		assertThat(ran).hasValue(2);
+	}
+
+	@Test
+	void cancelsATimedOutStepAndContinuesWithoutRetryingIt() throws Exception {
+		AtomicInteger attempts = new AtomicInteger();
+		AtomicInteger completed = new AtomicInteger();
+		CountDownLatch interrupted = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.start();
+		try {
+			StartupWarmup warmup = new StartupWarmup(2, Duration.ofSeconds(1), List.of(() -> {
+				attempts.incrementAndGet();
+				try {
+					release.await(5, TimeUnit.SECONDS);
+				}
+				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+					interrupted.countDown();
+				}
+			}, completed::incrementAndGet));
+			warmup.runForPort(server.getAddress().getPort());
+
+			assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(attempts).hasValue(1);
+			assertThat(completed).hasValue(2);
+		}
+		finally {
+			release.countDown();
+			server.stop(0);
+		}
 	}
 
 }
