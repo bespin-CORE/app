@@ -87,6 +87,10 @@ public class ReservationBulkhead {
 		return this.waiting.get();
 	}
 
+	int queuedCount() {
+		return this.permits.getQueueLength();
+	}
+
 	private boolean acquire() {
 		try {
 			// The timed variant respects the queue; plain tryAcquire() would jump it.

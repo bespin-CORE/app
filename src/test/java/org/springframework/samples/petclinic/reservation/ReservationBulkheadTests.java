@@ -188,12 +188,12 @@ class ReservationBulkheadTests {
 
 	private static void awaitWaiting(ReservationBulkhead bulkhead, int expected) throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-		while (bulkhead.waitingCount() < expected && System.nanoTime() < deadline) {
+		while ((bulkhead.waitingCount() < expected || bulkhead.queuedCount() < expected)
+				&& System.nanoTime() < deadline) {
 			Thread.sleep(2);
 		}
 		assertThat(bulkhead.waitingCount()).isEqualTo(expected);
-		// Counted just before joining the semaphore queue; let the thread get there.
-		Thread.sleep(10);
+		assertThat(bulkhead.queuedCount()).isEqualTo(expected);
 	}
 
 	@Test
