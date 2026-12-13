@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -15,10 +16,10 @@ class StartupWarmupTests {
 
 	@Test
 	void skipsWhenPortOrIterationsNonPositive() {
-		StartupWarmup warmup = new StartupWarmup(0, Duration.ofSeconds(1));
+		StartupWarmup warmup = new StartupWarmup(0, Duration.ofSeconds(1), List.of());
 		warmup.runForPort(18080);
 
-		StartupWarmup noPort = new StartupWarmup(3, Duration.ofSeconds(1));
+		StartupWarmup noPort = new StartupWarmup(3, Duration.ofSeconds(1), List.of());
 		noPort.runForPort(0);
 	}
 
@@ -35,7 +36,7 @@ class StartupWarmupTests {
 		server.start();
 		try {
 			int port = server.getAddress().getPort();
-			StartupWarmup warmup = new StartupWarmup(3, Duration.ofSeconds(1));
+			StartupWarmup warmup = new StartupWarmup(3, Duration.ofSeconds(1), List.of());
 			warmup.runForPort(port);
 
 			for (String path : StartupWarmup.WARMUP_PATHS) {
@@ -50,8 +51,25 @@ class StartupWarmupTests {
 
 	@Test
 	void swallowsConnectionFailuresWithoutBreakingStartup() {
-		StartupWarmup warmup = new StartupWarmup(1, Duration.ofMillis(200));
+		StartupWarmup warmup = new StartupWarmup(1, Duration.ofMillis(200), List.of());
 		warmup.runForPort(1);
+	}
+
+	@Test
+	void failingStepDoesNotStopTheOthersOrStartup() throws Exception {
+		AtomicInteger ran = new AtomicInteger();
+		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.start();
+		try {
+			StartupWarmup warmup = new StartupWarmup(2, Duration.ofSeconds(1), List.of(() -> {
+				throw new IllegalStateException("database is down");
+			}, ran::incrementAndGet));
+			warmup.runForPort(server.getAddress().getPort());
+		}
+		finally {
+			server.stop(0);
+		}
+		assertThat(ran).hasValue(2);
 	}
 
 }
